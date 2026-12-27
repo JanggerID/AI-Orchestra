@@ -1,0 +1,63 @@
+name: AI-Orchestra Quality Gate
+
+# Salin file ini ke `.github/workflows/ai-orchestra-gate.yml` pada repositori proyek kerja aktif.
+# Jika JanggerID/AI-Orchestra bersifat privat, tambahkan secret repositori `ORCHESTRA_TOKEN` (PAT read-only).
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+jobs:
+  size-syntax:
+    uses: JanggerID/AI-Orchestra/.github/workflows/ci-size-syntax.yml@main
+    with:
+      orchestra_ref: main
+    secrets: inherit
+
+  scope-stage:
+    uses: JanggerID/AI-Orchestra/.github/workflows/ci-scope-stage.yml@main
+    with:
+      orchestra_ref: main
+      mode: project
+    secrets: inherit
+
+  ids-contract:
+    uses: JanggerID/AI-Orchestra/.github/workflows/ci-ids-contract.yml@main
+    with:
+      orchestra_ref: main
+      mode: project
+    secrets: inherit
+
+  locale-security:
+    uses: JanggerID/AI-Orchestra/.github/workflows/ci-locale-security.yml@main
+    with:
+      orchestra_ref: main
+      mode: project
+      # Isi sesuai .ai/STACK_CONTRACT.md, mis. 'npm test' atau 'pytest'
+      test_command: ''
+    secrets: inherit
+
+  protect-attempts:
+    uses: JanggerID/AI-Orchestra/.github/workflows/ci-protect-attempts.yml@main
+    with:
+      orchestra_ref: main
+      mode: project
+    secrets: inherit
+
+  approval-visual:
+    uses: JanggerID/AI-Orchestra/.github/workflows/ci-approval-visual.yml@main
+    with:
+      orchestra_ref: main
+      mode: project
+      require_approval: true
+      allowed_approvers: JanggerID
+      # Isi sesuai .ai/STACK_CONTRACT.md setelah alat diff visual ditetapkan
+      visual_command: ''
+    secrets: inherit

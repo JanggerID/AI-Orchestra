@@ -1,0 +1,62 @@
+name: ci-ids-contract (#6, #10, #24)
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+    inputs:
+      orchestra_ref:
+        required: false
+        type: string
+        default: main
+      mode:
+        required: false
+        type: string
+        default: auto
+      base_ref:
+        required: false
+        type: string
+        default: origin/main
+    secrets:
+      ORCHESTRA_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  ids-and-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout AI-Orchestra scripts (caller repo)
+        if: ${{ github.repository != 'JanggerID/AI-Orchestra' }}
+        uses: actions/checkout@v4
+        with:
+          repository: JanggerID/AI-Orchestra
+          ref: ${{ inputs.orchestra_ref || 'main' }}
+          token: ${{ secrets.ORCHESTRA_TOKEN || github.token }}
+          path: .ai-orchestra-ci
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run check_ids_contract (#6, #10, #24)
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ inputs.base_ref || format('origin/{0}', github.base_ref || 'main') }}
+          CHECK_MODE: ${{ inputs.mode || 'auto' }}
+        run: |
+          SCRIPT_DIR="ci/scripts"
+          if [ ! -d "$SCRIPT_DIR" ]; then SCRIPT_DIR=".ai-orchestra-ci/ci/scripts"; fi
+          python3 "$SCRIPT_DIR/check_ids_contract.py" \
+            --root . \
+            --mode "$CHECK_MODE" \
+            --base-ref "$BASE_REF" \
+            --pr-title "$PR_TITLE"
