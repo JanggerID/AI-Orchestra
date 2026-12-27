@@ -57,6 +57,24 @@ class TestSizeSyntax(unittest.TestCase):
     def test_brain_repo_passes(self) -> None:
         res = run_script("check_size_syntax.py", "--root", str(REPO_ROOT))
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        import yaml  # noqa: PLC0415
+
+        def check_expr(obj: object, label: str) -> None:
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    check_expr(v, f"{label}.{k}")
+            elif isinstance(obj, list):
+                for i, v in enumerate(obj):
+                    check_expr(v, f"{label}[{i}]")
+            elif isinstance(obj, str) and "${{" in obj:
+                self.assertEqual(obj.count("${{"), obj.count("}}"), f"Unbalanced expr at {label}: {obj!r}")
+
+        wf_paths = sorted(
+            list((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
+            + list((REPO_ROOT / "templates" / "github" / "workflows").glob("*.yml"))
+        )
+        for wf in wf_paths:
+            check_expr(yaml.safe_load(wf.read_text(encoding="utf-8")), wf.name)
 
     def test_multiline_yaml_passes_and_broken_yaml_fails(self) -> None:
         with tempfile.TemporaryDirectory() as td:
