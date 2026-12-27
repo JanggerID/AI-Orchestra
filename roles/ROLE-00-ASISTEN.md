@@ -83,6 +83,11 @@
   "stage": "PRD",
   "target": "FEAT-01",
   "next": "ROLE-01-PRD FEAT-01",
+  "docs": {
+    "PRD": { "version": "v0.0", "status": "DRAFT" },
+    "TECH_SPEC": { "version": "v0.0", "status": "DRAFT" },
+    "TASKS": { "version": "v0.0", "status": "DRAFT" }
+  },
   "gates": {
     "G1": { "verdict": "PENDING", "sha": "—", "aud": "—" },
     "G1B": { "verdict": "PENDING", "sha": "—", "aud": "—" },

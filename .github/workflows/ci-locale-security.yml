@@ -16,9 +16,19 @@ on:
       base_ref:
         required: false
         type: string
-        default: origin/main
+        default: ''
       test_command:
         description: Perintah build/test proyek sesuai .ai/STACK_CONTRACT.md (#9)
+        required: false
+        type: string
+        default: ''
+      audit_command:
+        description: Perintah audit dependensi CVE sesuai .ai/STACK_CONTRACT.md (#39)
+        required: false
+        type: string
+        default: ''
+      sast_command:
+        description: Perintah analisis statis SAST sesuai .ai/STACK_CONTRACT.md (#39)
         required: false
         type: string
         default: ''
@@ -57,8 +67,7 @@ jobs:
           BASE_REF: ${{ inputs.base_ref || format('origin/{0}', github.base_ref || 'main') }}
           CHECK_MODE: ${{ inputs.mode || 'auto' }}
         run: |
-          SCRIPT_DIR="ci/scripts"
-          if [ ! -d "$SCRIPT_DIR" ]; then SCRIPT_DIR=".ai-orchestra-ci/ci/scripts"; fi
+          if [ -d ".ai-orchestra-ci/ci/scripts" ]; then SCRIPT_DIR=".ai-orchestra-ci/ci/scripts"; else SCRIPT_DIR="ci/scripts"; fi
           python3 "$SCRIPT_DIR/check_locale_security.py" \
             --root . \
             --mode "$CHECK_MODE" \
@@ -66,12 +75,35 @@ jobs:
             --head-ref HEAD
 
       - name: Run project test suite (#9)
-        if: ${{ inputs.test_command != '' }}
         env:
           TEST_CMD: ${{ inputs.test_command }}
+          CHECK_MODE: ${{ inputs.mode || 'auto' }}
         run: |
-          echo "Menjalankan uji proyek (#9): $TEST_CMD"
-          bash -lc "$TEST_CMD"
+          if [ -n "$TEST_CMD" ]; then
+            echo "Menjalankan uji proyek (#9): $TEST_CMD"
+            bash -lc "$TEST_CMD"
+          elif { [ "$CHECK_MODE" = "project" ] || { [ "$CHECK_MODE" = "auto" ] && [ -f ".ai/STATE.json" ]; }; } && { [ -d "src" ] || [ -d "app" ]; }; then
+            echo "[FAIL] [#9] Direktori kode (src/ atau app/) sudah ada pada mode project, tetapi test_command masih kosong."
+            exit 1
+          else
+            echo "[SKIP] test_command belum ditetapkan atau belum ada direktori kode aplikasi."
+          fi
+
+      - name: Run dependency CVE audit (#39)
+        if: ${{ inputs.audit_command != '' }}
+        env:
+          AUDIT_CMD: ${{ inputs.audit_command }}
+        run: |
+          echo "Menjalankan audit dependensi CVE (#39): $AUDIT_CMD"
+          bash -lc "$AUDIT_CMD"
+
+      - name: Run static analysis SAST (#39)
+        if: ${{ inputs.sast_command != '' }}
+        env:
+          SAST_CMD: ${{ inputs.sast_command }}
+        run: |
+          echo "Menjalankan analisis statis SAST (#39): $SAST_CMD"
+          bash -lc "$SAST_CMD"
 
       - name: Run AI-Orchestra validator unit tests (brain repo)
         if: ${{ github.repository == 'JanggerID/AI-Orchestra' }}

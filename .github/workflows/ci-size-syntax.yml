@@ -46,6 +46,5 @@ jobs:
 
       - name: Run check_size_syntax (#1, #27)
         run: |
-          SCRIPT_DIR="ci/scripts"
-          if [ ! -d "$SCRIPT_DIR" ]; then SCRIPT_DIR=".ai-orchestra-ci/ci/scripts"; fi
+          if [ -d ".ai-orchestra-ci/ci/scripts" ]; then SCRIPT_DIR=".ai-orchestra-ci/ci/scripts"; else SCRIPT_DIR="ci/scripts"; fi
           python3 "$SCRIPT_DIR/check_size_syntax.py" --root .

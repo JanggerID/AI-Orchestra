@@ -20,8 +20,8 @@ AI-Orchestra/ (repo otak)                     <proyek-aktif>/ (repo kerja)
 ├── roles/ROLE-00 … ROLE-06-*.md              ├── .ai/TRACE.json       graf keterlacakan ID
 ├── templates/ PRD, TECH_SPEC, TASKS, AUD,    ├── .ai/enums.json       sumber tunggal ENUM-xx
 │   ESC, STATE, LEDGER, TRACE, AGENTS         ├── .ai/attempts.json    ditulis CI saja
-└── ci/ reusable workflows ci-*               ├── .ai/STACK_CONTRACT.md
-                                              ├── .ai/audits/AUD-*.md  .ai/escalations/ESC-*.md
+├── ci/scripts/*.py + ci/tests/               ├── .ai/STACK_CONTRACT.md
+└── .github/workflows/ci-*.yml (reusable)     ├── .ai/audits/AUD-*.md  .ai/escalations/ESC-*.md
                                               ├── docs/PRD.md  docs/TECH_SPEC.md  docs/openapi.yaml
                                               ├── docs/tasks/TASKS-FEAT-xx.md  docs/STITCH_BRIEF.md
                                               └── design/stitch/SCR-xx/ (.html, .png, DESIGN.md)
@@ -139,16 +139,17 @@ Nama `ROLE-03-BACKEND` menjadi nama resmi tunggal (menggantikan varian `ROLE-03-
 
 **Ringkasan:** 22 nomor `[PROMPT]`, 17 nomor `[CI-CHECK]`. Nomor `[CI-CHECK]` tetap punya 1 kalimat perilaku di peran pemiliknya.
 
-## 7. Katalog Workflow CI (repo otak `ci/`, dipanggil repo proyek)
+## 7. Katalog Workflow CI (`.github/workflows/` + `ci/scripts/`, dipanggil repo proyek)
 
-| Workflow | Memeriksa | Nomor |
+| Workflow Aktual & Skrip | Nama Logis `ci-*` | Nomor |
 | :--- | :--- | :--- |
-| `ci-size` · `ci-syntax` | Batas baris file instruksi & STATE; fence Markdown; parse JSON/YAML | #1, #27 |
-| `ci-scope` · `ci-stage` | 1 ID per PR, diff ⊆ scope; transisi `STATE.stage` & prasyarat gerbang | #4, #30 |
-| `ci-ids` · `ci-contract` | ID terdaftar & graf TRACE utuh; ENUM tunggal, lint OpenAPI, deteksi BREAKING | #6, #24, #10 |
-| `ci-test` · `ci-locale` | Build/test dari `STACK_CONTRACT`; Rp integer, waktu UTC, format `id-ID` | #9, #21, #26, #33 |
-| `ci-protect` · `ci-attempts` | LEDGER append-only, kunci dokumen, penulis `attempts.json`; putaran 2/2 & ESC | #31, #14, #32 |
-| `ci-visual` · `ci-security` · `ci-approval` | Diff visual; secret/dependensi/SAST; komentar SHA pemilik | #25, #39, #35 |
+| `ci-size-syntax.yml` · `check_size_syntax.py` | `ci-size`, `ci-syntax` | #1, #27 |
+| `ci-scope-stage.yml` · `check_scope_stage.py` | `ci-scope`, `ci-stage` | #4, #30 |
+| `ci-ids-contract.yml` · `check_ids_contract.py` | `ci-ids`, `ci-contract` | #6, #24, #10 |
+| `ci-locale-security.yml` · `check_locale_security.py` | `ci-test`, `ci-locale`, `ci-security` | #9, #21, #39 |
+| `ci-protect-attempts.yml` · `check_protect_attempts.py` | `ci-protect`, `ci-attempts` | #31, #14, #32 |
+| `ci-record-attempt.yml` · `record_attempt.py` | `ci-attempts` (catat 2/2, `ESC`, reset `DEC`) | #14, #32 |
+| `ci-approval-visual.yml` · `check_approval.py` | `ci-visual`, `ci-approval` (bukti `run @ SHA`) | #25, #26, #33, #35 |
 
 ## 8. Manajemen Perubahan & Rilis
 

@@ -16,7 +16,7 @@ on:
       base_ref:
         required: false
         type: string
-        default: origin/main
+        default: ''
     secrets:
       ORCHESTRA_TOKEN:
         required: false
@@ -55,8 +55,7 @@ jobs:
           CHECK_MODE: ${{ inputs.mode || 'auto' }}
           PR_ACTOR: ${{ github.actor }}
         run: |
-          SCRIPT_DIR="ci/scripts"
-          if [ ! -d "$SCRIPT_DIR" ]; then SCRIPT_DIR=".ai-orchestra-ci/ci/scripts"; fi
+          if [ -d ".ai-orchestra-ci/ci/scripts" ]; then SCRIPT_DIR=".ai-orchestra-ci/ci/scripts"; else SCRIPT_DIR="ci/scripts"; fi
           python3 "$SCRIPT_DIR/check_protect_attempts.py" \
             --root . \
             --mode "$CHECK_MODE" \

@@ -57,8 +57,7 @@ jobs:
             exit 0
           fi
           git fetch origin "+refs/pull/${PR_NUM}/head:refs/remotes/origin/pr-${PR_NUM}" || true
-          SCRIPT_DIR="ci/scripts"
-          if [ -d ".ai-orchestra-ci/ci/scripts" ]; then SCRIPT_DIR=".ai-orchestra-ci/ci/scripts"; fi
+          if [ -d ".ai-orchestra-ci/ci/scripts" ]; then SCRIPT_DIR=".ai-orchestra-ci/ci/scripts"; else SCRIPT_DIR="ci/scripts"; fi
           ARGS=(
             --root .
             --pr-title "$PR_TITLE"
