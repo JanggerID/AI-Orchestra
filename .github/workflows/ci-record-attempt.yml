@@ -1,0 +1,114 @@
+name: "ci-record-attempt (#14, #32)"
+
+on:
+  workflow_call:
+    inputs:
+      orchestra_ref:
+        description: Branch atau tag repositori JanggerID/AI-Orchestra
+        required: false
+        type: string
+        default: main
+    secrets:
+      ORCHESTRA_TOKEN:
+        description: Token baca untuk JanggerID/AI-Orchestra jika repositori privat
+        required: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: read
+
+jobs:
+  record-attempt:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref || 'main' }}
+          fetch-depth: 0
+
+      - name: Checkout AI-Orchestra scripts (caller repo)
+        if: ${{ github.repository != 'JanggerID/AI-Orchestra' }}
+        uses: actions/checkout@v4
+        with:
+          repository: JanggerID/AI-Orchestra
+          ref: ${{ inputs.orchestra_ref || 'main' }}
+          token: ${{ secrets.ORCHESTRA_TOKEN || github.token }}
+          path: .ai-orchestra-ci
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Record attempt or reset DEC/ESC (#14, #32)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+          BASE_BRANCH: ${{ github.event.pull_request.base.ref || 'main' }}
+          WAS_MERGED: ${{ github.event.pull_request.merged && 'true' || 'false' }}
+        run: |
+          if [ -z "$PR_NUM" ]; then
+            echo "[SKIP] Tidak ada konteks Pull Request."
+            exit 0
+          fi
+          git fetch origin "+refs/pull/${PR_NUM}/head:refs/remotes/origin/pr-${PR_NUM}" || true
+          SCRIPT_DIR="ci/scripts"
+          if [ -d ".ai-orchestra-ci/ci/scripts" ]; then SCRIPT_DIR=".ai-orchestra-ci/ci/scripts"; fi
+          ARGS=(
+            --root .
+            --pr-title "$PR_TITLE"
+            --pr-body "$PR_BODY"
+            --branch "$HEAD_BRANCH"
+            --pr-number "$PR_NUM"
+            --base-ref "origin/${BASE_BRANCH}"
+            --head-ref "origin/pr-${PR_NUM}"
+            --output-json /tmp/attempt_result.json
+          )
+          if [ "$WAS_MERGED" = "true" ]; then ARGS+=(--merged); fi
+          python3 "$SCRIPT_DIR/record_attempt.py" "${ARGS[@]}"
+
+      - name: Create escalation issue when 2/2 reached (#14)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f /tmp/attempt_result.json ]; then exit 0; fi
+          ESCALATED=$(jq -r '.escalated // false' /tmp/attempt_result.json)
+          if [ "$ESCALATED" != "true" ]; then exit 0; fi
+          TITLE=$(jq -r '.issue_title' /tmp/attempt_result.json)
+          BODY=$(jq -r '.issue_body' /tmp/attempt_result.json)
+          ESC_FILE=$(jq -r '.esc_file' /tmp/attempt_result.json)
+          gh label create escalation --color B60205 --description "Eskalasi batas putaran 2/2" || true
+          ISSUE_URL=$(gh issue create --title "$TITLE" --body "$BODY" --label escalation)
+          ISSUE_NUM=$(echo "$ISSUE_URL" | grep -oE '[0-9]+$' || echo "PENDING")
+          if [ -f "$ESC_FILE" ] && [ "$ISSUE_NUM" != "PENDING" ]; then
+            sed -i "s|\*\*Issue GitHub:\*\* \`PENDING\`|**Issue GitHub:** \`#${ISSUE_NUM}\`|g" "$ESC_FILE"
+          fi
+
+      - name: Commit and push updated live files
+        env:
+          BASE_BRANCH: ${{ github.event.pull_request.base.ref || 'main' }}
+        run: |
+          if [ ! -f /tmp/attempt_result.json ]; then exit 0; fi
+          ACTION=$(jq -r '.action // "noop"' /tmp/attempt_result.json)
+          if [ "$ACTION" != "record" ] && [ "$ACTION" != "reset" ]; then
+            echo "[INFO] Tidak ada perubahan attempts.json ($ACTION)."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for p in .ai/attempts.json .ai/STATE.json .ai/LEDGER.md .ai/escalations; do
+            if [ -e "$p" ]; then git add "$p"; fi
+          done
+          if git diff --cached --quiet; then
+            echo "[INFO] Tidak ada perubahan staged."
+            exit 0
+          fi
+          git commit -m "chore(ci): perbarui attempts.json (${ACTION}) [skip ci]"
+          if ! git push origin "HEAD:${BASE_BRANCH}"; then
+            echo "[WARN] Gagal push ke ${BASE_BRANCH} (kemungkinan branch protection aktif)."
+          fi

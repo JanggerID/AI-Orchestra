@@ -58,39 +58,17 @@ def check_markdown_fences(path: pathlib.Path, rel: str, errors: list[str]) -> No
         errors.append(f"[#27] Fence Markdown tidak tertutup pada {rel}")
 
 
-def fallback_yaml_check(text: str, rel: str, errors: list[str]) -> None:
-    in_block = False
-    block_indent = 0
-    for idx, raw in enumerate(text.splitlines(), 1):
-        stripped = raw.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(raw) - len(raw.lstrip(" "))
-        if in_block:
-            if indent > block_indent:
-                continue
-            in_block = False
-        if "\t" in raw[: len(raw) - len(raw.lstrip())]:
-            errors.append(f"[#27] Tab indentasi YAML tidak valid di {rel}:{idx}")
-            return
-        if stripped.endswith(("|", ">", "|-", ">-")):
-            in_block = True
-            block_indent = indent
-            continue
-        if not (":" in stripped or stripped.startswith("-") or stripped in {"---", "..."}):
-            errors.append(f"[#27] Baris YAML mencurigakan di {rel}:{idx}: {stripped[:60]}")
-            return
-
-
 def check_yaml_file(path: pathlib.Path, rel: str, errors: list[str]) -> None:
+    if yaml is None:
+        errors.append(
+            f"[#27] PyYAML tidak tersedia untuk memvalidasi {rel}; pasang PyYAML==6.0.2 (fail-closed)"
+        )
+        return
     text = path.read_text(encoding="utf-8", errors="replace")
-    if yaml is not None:
-        try:
-            yaml.safe_load(text)
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"[#27] Parse YAML gagal pada {rel}: {exc}")
-    else:
-        fallback_yaml_check(text, rel, errors)
+    try:
+        yaml.safe_load(text)
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"[#27] Parse YAML gagal pada {rel}: {exc}")
 
 
 def main() -> int:

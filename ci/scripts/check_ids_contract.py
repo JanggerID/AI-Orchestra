@@ -33,17 +33,45 @@ def detect_mode(root: pathlib.Path, requested: str) -> str:
     return "project"
 
 
-def validate_trace(trace_path: pathlib.Path, errors: list[str]) -> dict:
+def validate_trace(
+    trace_path: pathlib.Path,
+    errors: list[str],
+    check_files_root: pathlib.Path | None = None,
+) -> dict:
     data = json.loads(trace_path.read_text(encoding="utf-8"))
     nodes = data.get("nodes")
     edges = data.get("edges")
     if not isinstance(nodes, dict) or not isinstance(edges, list):
         errors.append(f"[#24] {trace_path.name} wajib memuat objek 'nodes' dan daftar 'edges'")
         return {"nodes": {}, "edges": []}
+    seen_edges: set[tuple[str, str, str]] = set()
+    connected: set[str] = set()
     for idx, edge in enumerate(edges):
+        if not isinstance(edge, dict):
+            errors.append(f"[#24] Edge tidak valid di {trace_path.name}[{idx}]: {edge}")
+            continue
         src, dst, rel = edge.get("from"), edge.get("to"), edge.get("rel")
         if src not in nodes or dst not in nodes or not rel:
             errors.append(f"[#24] Edge yatim/tidak lengkap di {trace_path.name}[{idx}]: {edge}")
+            continue
+        sig = (src, dst, rel)
+        if sig in seen_edges:
+            errors.append(f"[#24] Edge duplikat di {trace_path.name}[{idx}]: {edge}")
+            continue
+        seen_edges.add(sig)
+        connected.add(src)
+        connected.add(dst)
+    for nid, meta in nodes.items():
+        if nid not in connected:
+            errors.append(f"[#24] Node yatim (0 relasi) di {trace_path.name}: '{nid}'")
+        if check_files_root is not None and isinstance(meta, dict):
+            status = str(meta.get("status", "")).upper()
+            if status != "PENDING":
+                file_rel = str(meta.get("file", "")).strip()
+                if not file_rel or not (check_files_root / file_rel).exists():
+                    errors.append(
+                        f"[#6] File sumber '{file_rel}' untuk node '{nid}' tidak ditemukan"
+                    )
     return data
 
 
@@ -81,25 +109,26 @@ def parse_matrix_39(path: pathlib.Path) -> dict[int, tuple[str, str, str]]:
     return out
 
 
-def extract_openapi_ops(text: str) -> set[tuple[str, str]]:
+def extract_openapi_ops(text: str, errors: list[str]) -> set[tuple[str, str]]:
     ops: set[tuple[str, str]] = set()
-    if yaml is not None:
-        doc = yaml.safe_load(text) or {}
-        for pth, methods in (doc.get("paths") or {}).items():
-            if isinstance(methods, dict):
-                for m in methods:
-                    if m.lower() in HTTP_METHODS:
-                        ops.add((pth, m.lower()))
+    if yaml is None:
+        errors.append(
+            "[#10] PyYAML tidak tersedia untuk memvalidasi docs/openapi.yaml; pasang PyYAML==6.0.2 (fail-closed)"
+        )
         return ops
-    cur_path = ""
-    for line in text.splitlines():
-        mp = re.match(r"^  (/[^:\s]+):\s*$", line)
-        if mp:
-            cur_path = mp.group(1)
-            continue
-        mm = re.match(r"^    (get|post|put|patch|delete):\s*$", line, re.I)
-        if mm and cur_path:
-            ops.add((cur_path, mm.group(1).lower()))
+    try:
+        doc = yaml.safe_load(text) or {}
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"[#10] Parse YAML docs/openapi.yaml gagal: {exc}")
+        return ops
+    if not isinstance(doc, dict):
+        errors.append("[#10] docs/openapi.yaml wajib berupa mapping YAML valid")
+        return ops
+    for pth, methods in (doc.get("paths") or {}).items():
+        if isinstance(methods, dict):
+            for m in methods:
+                if m.lower() in HTTP_METHODS:
+                    ops.add((pth, m.lower()))
     return ops
 
 
@@ -117,9 +146,15 @@ def check_brain(root: pathlib.Path, errors: list[str]) -> None:
 def check_project(root: pathlib.Path, base_ref: str, pr_title: str, errors: list[str]) -> None:
     trace_fp = root / ".ai" / "TRACE.json"
     if trace_fp.exists():
-        trace = validate_trace(trace_fp, errors)
+        trace = validate_trace(trace_fp, errors, check_files_root=root)
         nodes = set(trace.get("nodes", {}).keys())
-        for doc_rel in ["docs/PRD.md", "docs/TECH_SPEC.md"]:
+        scan_docs = ["docs/PRD.md", "docs/TECH_SPEC.md", "docs/STITCH_BRIEF.md"]
+        tasks_dir = root / "docs" / "tasks"
+        if tasks_dir.exists():
+            scan_docs.extend(
+                p.relative_to(root).as_posix() for p in sorted(tasks_dir.glob("TASKS-*.md"))
+            )
+        for doc_rel in scan_docs:
             dp = root / doc_rel
             if dp.exists():
                 for found_id in sorted(set(DOC_ID_RE.findall(dp.read_text(encoding="utf-8")))):
@@ -144,10 +179,11 @@ def check_project(root: pathlib.Path, base_ref: str, pr_title: str, errors: list
         oa_text = oa_fp.read_text(encoding="utf-8")
         if "openapi:" not in oa_text or "paths:" not in oa_text:
             errors.append("[#10] docs/openapi.yaml wajib memuat bagian 'openapi:' dan 'paths:'")
-        cur_ops = extract_openapi_ops(oa_text)
+        cur_ops = extract_openapi_ops(oa_text, errors)
         rc, old_oa = run_git(root, "show", f"{base_ref}:docs/openapi.yaml")
         if rc == 0 and old_oa.strip():
-            removed_ops = extract_openapi_ops(old_oa) - cur_ops
+            old_ops = extract_openapi_ops(old_oa, errors)
+            removed_ops = old_ops - cur_ops
             if removed_ops and not has_cr:
                 errors.append(f"[#10] Endpoint OpenAPI dihapus ({sorted(removed_ops)}); perubahan BREAKING mewajibkan CR-xxx di judul PR")
 
