@@ -1,0 +1,28 @@
+{
+  "schema_version": "2.0",
+  "chain": "FR->BR->ERR->AC->API/DB->SCR->T->TEST",
+  "nodes": {
+    "FR-001": { "type": "FR", "file": "docs/PRD.md", "status": "DRAFT" },
+    "BR-001": { "type": "BR", "file": "docs/PRD.md", "status": "DRAFT" },
+    "ERR-001": { "type": "ERR", "file": "docs/PRD.md", "status": "DRAFT" },
+    "SEC-01": { "type": "SEC", "file": "docs/PRD.md", "status": "DRAFT" },
+    "AC-001": { "type": "AC", "file": "docs/PRD.md", "status": "DRAFT" },
+    "DB-01": { "type": "DB", "file": "docs/TECH_SPEC.md", "status": "DRAFT" },
+    "API-01": { "type": "API", "file": "docs/openapi.yaml", "status": "DRAFT" },
+    "SCR-01": { "type": "SCR", "file": "docs/STITCH_BRIEF.md", "status": "DRAFT" },
+    "T-001": { "type": "TASK", "file": "docs/tasks/TASKS-FEAT-01.md", "status": "READY" },
+    "TEST-001": { "type": "TEST", "file": "tests/example.spec.ts", "status": "PENDING" }
+  },
+  "edges": [
+    { "from": "FR-001", "to": "BR-001", "rel": "GOVERNED_BY" },
+    { "from": "FR-001", "to": "ERR-001", "rel": "FAILS_WITH" },
+    { "from": "FR-001", "to": "AC-001", "rel": "VERIFIED_BY" },
+    { "from": "SEC-01", "to": "AC-001", "rel": "VERIFIED_BY" },
+    { "from": "API-01", "to": "FR-001", "rel": "IMPLEMENTS" },
+    { "from": "API-01", "to": "DB-01", "rel": "PERSISTS_TO" },
+    { "from": "SCR-01", "to": "API-01", "rel": "CONSUMES" },
+    { "from": "T-001", "to": "AC-001", "rel": "DELIVERS" },
+    { "from": "T-001", "to": "SCR-01", "rel": "BUILDS" },
+    { "from": "TEST-001", "to": "T-001", "rel": "VALIDATES" }
+  ]
+}
