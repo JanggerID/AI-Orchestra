@@ -83,13 +83,24 @@ def check_project(
     root: pathlib.Path, base_ref: str, head_ref: str, pr_title: str, branch: str, actor: str, errors: list[str]
 ) -> None:
     rc, changed_raw = run_git(root, "diff", "--name-only", f"{base_ref}...{head_ref}")
-    changed = [c.strip() for c in changed_raw.splitlines() if c.strip()] if rc == 0 else []
+    if rc != 0:
+        errors.append(f"[#31] git diff gagal (rc={rc}) untuk rentang {base_ref}...{head_ref} (fail-closed)")
+        return
+    changed = [c.strip() for c in changed_raw.splitlines() if c.strip()]
 
     if ".ai/LEDGER.md" in changed:
-        _, diff_txt = run_git(root, "diff", "-U0", f"{base_ref}...{head_ref}", "--", ".ai/LEDGER.md")
-        removed = [l for l in diff_txt.splitlines() if l.startswith("-") and not l.startswith("---")]
-        if removed:
-            errors.append(f"[#31] .ai/LEDGER.md wajib append-only murni; ditemukan {len(removed)} baris lama diubah/dihapus")
+        rc_led, old_ledger = run_git(root, "show", f"{base_ref}:.ai/LEDGER.md")
+        if rc_led == 0:
+            ledger_fp = root / ".ai" / "LEDGER.md"
+            if not ledger_fp.exists():
+                errors.append("[#31] .ai/LEDGER.md tidak boleh dihapus")
+            else:
+                old_lines = old_ledger.splitlines()
+                new_lines = ledger_fp.read_text(encoding="utf-8", errors="replace").splitlines()
+                if len(new_lines) < len(old_lines) or new_lines[: len(old_lines)] != old_lines:
+                    errors.append(
+                        "[#31] .ai/LEDGER.md wajib append-only murni; baris lama diubah, dihapus, atau disisipkan di awal/tengah"
+                    )
 
     base_docs: dict = {}
     rc_st, old_st_raw = run_git(root, "show", f"{base_ref}:.ai/STATE.json")
@@ -119,7 +130,10 @@ def check_project(
     keys_to_check = active_attempt_keys(branch, pr_title, changed)
     if not keys_to_check:
         return
-    _, code_diff = run_git(root, "diff", f"{base_ref}...{head_ref}", "--", ".", ":!.ai/*")
+    rc_diff, code_diff = run_git(root, "diff", f"{base_ref}...{head_ref}", "--", ".", ":!.ai/*")
+    if rc_diff != 0:
+        errors.append(f"[#31/#32] git diff kode gagal (rc={rc_diff}) untuk rentang {base_ref}...{head_ref} (fail-closed)")
+        return
     diff_hash = (
         "sha256:" + hashlib.sha256(code_diff.encode("utf-8")).hexdigest() if code_diff.strip() else ""
     )

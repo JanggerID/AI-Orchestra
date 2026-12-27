@@ -179,6 +179,26 @@ def check_brain(root: pathlib.Path, errors: list[str]) -> None:
         errors.append(f"[#38] templates/ai/AUD-GATE-xxx.md wajib memuat tepat 5 baris Cek Kilat (ditemukan {cek_rows})")
 
 
+def check_visual_triad(root: pathlib.Path, errors: list[str]) -> None:
+    stitch_dir = root / "design" / "stitch"
+    if not stitch_dir.exists():
+        return
+    for entry in sorted(stitch_dir.iterdir()):
+        if not entry.is_dir() or not entry.name.startswith("SCR-"):
+            continue
+        missing: list[str] = []
+        if not any(entry.glob("*.html")):
+            missing.append(".html")
+        if not any(entry.glob("*.png")):
+            missing.append(".png")
+        if not (entry / "DESIGN.md").exists():
+            missing.append("DESIGN.md")
+        if missing:
+            errors.append(
+                f"[#25] Direktori design/stitch/{entry.name} belum lengkap triad (.html, .png, DESIGN.md); kurang: {', '.join(missing)}"
+            )
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=".")
@@ -188,6 +208,7 @@ def main() -> int:
     ap.add_argument("--branch", default="")
     ap.add_argument("--audit-ref", default="")
     ap.add_argument("--check-runs-json", default="")
+    ap.add_argument("--check-visual-triad", action="store_true")
     ap.add_argument("--require-approval", action="store_true")
     ap.add_argument("--allowed-approvers", default="")
     ap.add_argument("--comments-json", default="")
@@ -196,6 +217,15 @@ def main() -> int:
     root = pathlib.Path(args.root).resolve()
     mode = detect_mode(root, args.mode)
     errors: list[str] = []
+
+    if args.check_visual_triad:
+        check_visual_triad(root, errors)
+        if errors:
+            for err in errors:
+                print(f"[FAIL] {err}")
+            return 1
+        print("[PASS] check_approval (visual-triad): kelengkapan triad Stitch (#25) lulus.")
+        return 0
 
     if mode == "brain":
         check_brain(root, errors)

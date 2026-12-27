@@ -14,7 +14,7 @@ try:
 except ImportError:  # pragma: no cover
     yaml = None
 
-DOC_ID_RE = re.compile(r"\b(?:FR|BR|ERR|AC)-\d{3}\b|\b(?:SEC|DB|API|SCR|ENUM)-\d{2}\b|\bT-\d{3}\b")
+DOC_ID_RE = re.compile(r"\b(?:FR|BR|ERR|AC|T)-\d{3,}\b|\b(?:SEC|DB|API|SCR|ENUM)-\d{2,}\b")
 HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 
 
@@ -69,9 +69,7 @@ def validate_trace(
             if status != "PENDING":
                 file_rel = str(meta.get("file", "")).strip()
                 if not file_rel or not (check_files_root / file_rel).exists():
-                    errors.append(
-                        f"[#6] File sumber '{file_rel}' untuk node '{nid}' tidak ditemukan"
-                    )
+                    errors.append(f"[#6] File sumber '{file_rel}' untuk node '{nid}' tidak ditemukan")
     return data
 
 
@@ -109,20 +107,24 @@ def parse_matrix_39(path: pathlib.Path) -> dict[int, tuple[str, str, str]]:
     return out
 
 
-def extract_openapi_ops(text: str, errors: list[str]) -> set[tuple[str, str]]:
-    ops: set[tuple[str, str]] = set()
+def parse_openapi_doc(text: str, errors: list[str]) -> dict | None:
     if yaml is None:
-        errors.append(
-            "[#10] PyYAML tidak tersedia untuk memvalidasi docs/openapi.yaml; pasang PyYAML==6.0.2 (fail-closed)"
-        )
-        return ops
+        errors.append("[#10] PyYAML tidak tersedia untuk memvalidasi docs/openapi.yaml; pasang PyYAML==6.0.2 (fail-closed)")
+        return None
     try:
         doc = yaml.safe_load(text) or {}
     except Exception as exc:  # noqa: BLE001
         errors.append(f"[#10] Parse YAML docs/openapi.yaml gagal: {exc}")
-        return ops
+        return None
     if not isinstance(doc, dict):
         errors.append("[#10] docs/openapi.yaml wajib berupa mapping YAML valid")
+        return None
+    return doc
+
+
+def extract_ops_from_doc(doc: dict | None) -> set[tuple[str, str]]:
+    ops: set[tuple[str, str]] = set()
+    if not doc:
         return ops
     for pth, methods in (doc.get("paths") or {}).items():
         if isinstance(methods, dict):
@@ -130,6 +132,42 @@ def extract_openapi_ops(text: str, errors: list[str]) -> set[tuple[str, str]]:
                 if m.lower() in HTTP_METHODS:
                     ops.add((pth, m.lower()))
     return ops
+
+
+def extract_openapi_ops(text: str, errors: list[str]) -> set[tuple[str, str]]:
+    return extract_ops_from_doc(parse_openapi_doc(text, errors))
+
+
+def extract_schema_props(doc: dict | None) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    schemas = ((doc or {}).get("components") or {}).get("schemas") or {}
+    if not isinstance(schemas, dict):
+        return out
+    for sname, spec in schemas.items():
+        props = spec.get("properties") if isinstance(spec, dict) else None
+        out[str(sname)] = {str(k) for k in props.keys()} if isinstance(props, dict) else set()
+    return out
+
+
+def validate_openapi_enums(doc: dict | None, cur_enums: dict[str, set[str]], errors: list[str]) -> None:
+    if not doc or not cur_enums:
+        return
+    enum_sets = list(cur_enums.values())
+
+    def walk(node: object, path: str) -> None:
+        if isinstance(node, dict):
+            ev = node.get("enum")
+            if isinstance(ev, list) and ev and all(isinstance(x, str) for x in ev):
+                vals = set(ev)
+                if not any(vals.issubset(es) for es in enum_sets):
+                    errors.append(f"[#10] Daftar enum OpenAPI di '{path}' ({sorted(vals)}) tidak sesuai .ai/enums.json")
+            for k, v in node.items():
+                walk(v, f"{path}.{k}" if path else str(k))
+        elif isinstance(node, list):
+            for i, v in enumerate(node):
+                walk(v, f"{path}[{i}]")
+
+    walk(doc, "")
 
 
 def check_brain(root: pathlib.Path, errors: list[str]) -> None:
@@ -151,9 +189,7 @@ def check_project(root: pathlib.Path, base_ref: str, pr_title: str, errors: list
         scan_docs = ["docs/PRD.md", "docs/TECH_SPEC.md", "docs/STITCH_BRIEF.md"]
         tasks_dir = root / "docs" / "tasks"
         if tasks_dir.exists():
-            scan_docs.extend(
-                p.relative_to(root).as_posix() for p in sorted(tasks_dir.glob("TASKS-*.md"))
-            )
+            scan_docs.extend(p.relative_to(root).as_posix() for p in sorted(tasks_dir.glob("TASKS-*.md")))
         for doc_rel in scan_docs:
             dp = root / doc_rel
             if dp.exists():
@@ -163,6 +199,7 @@ def check_project(root: pathlib.Path, base_ref: str, pr_title: str, errors: list
 
     enums_fp = root / ".ai" / "enums.json"
     has_cr = bool(re.search(r"\bCR-\d+\b", pr_title))
+    cur_enums: dict[str, set[str]] = {}
     if enums_fp.exists():
         cur_enums = validate_enums(enums_fp, errors)
         rc, old_raw = run_git(root, "show", f"{base_ref}:.ai/enums.json")
@@ -179,13 +216,24 @@ def check_project(root: pathlib.Path, base_ref: str, pr_title: str, errors: list
         oa_text = oa_fp.read_text(encoding="utf-8")
         if "openapi:" not in oa_text or "paths:" not in oa_text:
             errors.append("[#10] docs/openapi.yaml wajib memuat bagian 'openapi:' dan 'paths:'")
-        cur_ops = extract_openapi_ops(oa_text, errors)
+        cur_doc = parse_openapi_doc(oa_text, errors)
+        cur_ops = extract_ops_from_doc(cur_doc)
+        validate_openapi_enums(cur_doc, cur_enums, errors)
         rc, old_oa = run_git(root, "show", f"{base_ref}:docs/openapi.yaml")
         if rc == 0 and old_oa.strip():
-            old_ops = extract_openapi_ops(old_oa, errors)
-            removed_ops = old_ops - cur_ops
+            old_doc = parse_openapi_doc(old_oa, errors)
+            removed_ops = extract_ops_from_doc(old_doc) - cur_ops
             if removed_ops and not has_cr:
                 errors.append(f"[#10] Endpoint OpenAPI dihapus ({sorted(removed_ops)}); perubahan BREAKING mewajibkan CR-xxx di judul PR")
+            old_schemas, cur_schemas = extract_schema_props(old_doc), extract_schema_props(cur_doc)
+            if not has_cr:
+                for sname, oprops in old_schemas.items():
+                    if sname not in cur_schemas:
+                        errors.append(f"[#10] Skema OpenAPI '{sname}' dihapus; perubahan BREAKING mewajibkan CR-xxx di judul PR")
+                    else:
+                        rm_props = sorted(oprops - cur_schemas[sname])
+                        if rm_props:
+                            errors.append(f"[#10] Properti skema OpenAPI '{sname}' dihapus ({rm_props}); perubahan BREAKING mewajibkan CR-xxx di judul PR")
 
 
 def main() -> int:

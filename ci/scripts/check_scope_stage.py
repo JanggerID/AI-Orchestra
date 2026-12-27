@@ -20,6 +20,10 @@ AUD_HEADER_RE = re.compile(
 )
 LIVE_ALLOWED = {".ai/STATE.json", ".ai/LEDGER.md", ".ai/TRACE.json"}
 VALID_STAGES = {"INIT", "PRD", "G1", "TECH_SPEC", "G1B", "EXEC", "G2", "READY_MERGE", "ESKALASI"}
+VALID_TASK_STATUSES = {"PENDING", "READY", "IN_PROGRESS", "DONE", "BLOCKED"}
+CR_BACK_TRANSITIONS = {
+    ("EXEC", "PRD"), ("EXEC", "TECH_SPEC"), ("READY_MERGE", "PRD"), ("READY_MERGE", "TECH_SPEC"),
+}
 STAGE_TRANSITIONS: dict[str, set[str]] = {
     "INIT": {"INIT", "PRD"},
     "PRD": {"PRD", "G1"},
@@ -28,7 +32,7 @@ STAGE_TRANSITIONS: dict[str, set[str]] = {
     "G1B": {"G1B", "TECH_SPEC", "EXEC", "ESKALASI"},
     "EXEC": {"EXEC", "G2"},
     "G2": {"G2", "EXEC", "READY_MERGE", "ESKALASI"},
-    "READY_MERGE": {"READY_MERGE", "EXEC", "PRD", "INIT"},
+    "READY_MERGE": {"READY_MERGE", "EXEC", "INIT"},
     "ESKALASI": VALID_STAGES,
 }
 GATE_PREREQ = {
@@ -68,6 +72,29 @@ def parse_task_scopes(root: pathlib.Path, task_id: str) -> list[str] | None:
     return None
 
 
+def is_task_status_only_update(root: pathlib.Path, base_ref: str, fpath: str, task_id: str) -> bool:
+    rc_old, old_raw = run_git(root, "show", f"{base_ref}:{fpath}")
+    fp = root / fpath
+    if rc_old != 0 or not fp.exists():
+        return False
+    old_lines = old_raw.splitlines()
+    new_lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
+    if len(old_lines) != len(new_lines) or old_lines == new_lines:
+        return False
+    for old_l, new_l in zip(old_lines, new_lines):
+        if old_l == new_l:
+            continue
+        if not (old_l.strip().startswith("|") and new_l.strip().startswith("|")):
+            return False
+        oc = [c.strip() for c in old_l.strip().strip("|").split("|")]
+        nc = [c.strip() for c in new_l.strip().strip("|").split("|")]
+        if len(oc) < 6 or len(nc) < 6 or oc[0].strip("` ") != task_id or oc[:5] != nc[:5]:
+            return False
+        if nc[5].strip("` ") not in VALID_TASK_STATUSES:
+            return False
+    return True
+
+
 def matches_any(path_str: str, patterns: list[str]) -> bool:
     for pat in patterns:
         norm = pat.rstrip("/")
@@ -76,9 +103,7 @@ def matches_any(path_str: str, patterns: list[str]) -> bool:
     return False
 
 
-def validate_target_ids(
-    ids_found: list[str], pr_title: str, branch: str, errors: list[str]
-) -> list[str]:
+def validate_target_ids(ids_found: list[str], pr_title: str, branch: str, errors: list[str]) -> list[str]:
     buckets = {
         "T": [i for i in ids_found if i.startswith("T-")],
         "AUD": [i for i in ids_found if i.startswith("AUD-")],
@@ -98,34 +123,25 @@ def validate_target_ids(
         non_ref = {k for k in ("T", "AUD", "FEAT", "DEC", "CR", "ESC") if buckets[k]}
         if not non_ref and len(buckets["REF"]) > 1:
             errors.append(f"[#4] PR memuat lebih dari 1 referensi artefak tanpa target utama: {buckets['REF']}")
-        allowed_combos = [
+        allowed = [
             {"T"}, {"T", "FEAT"}, {"T", "CR"}, {"T", "FEAT", "CR"},
             {"DEC"}, {"DEC", "ESC"}, {"DEC", "FEAT"}, {"DEC", "CR"}, {"DEC", "ESC", "FEAT"}, {"DEC", "ESC", "CR"},
-            {"AUD"}, {"AUD", "FEAT"}, {"AUD", "T"},
-            {"CR"}, {"CR", "FEAT"},
-            {"FEAT"}, {"ESC"},
+            {"AUD"}, {"AUD", "FEAT"}, {"AUD", "T"}, {"CR"}, {"CR", "FEAT"}, {"FEAT"}, {"ESC"},
         ]
-        if non_ref and non_ref not in allowed_combos:
+        if non_ref and non_ref not in allowed:
             errors.append(f"[#4] Kombinasi target ID lintas peran/tugas tidak sah: {ids_found}")
     return buckets["T"]
 
 
 def validate_gates_change(
-    root: pathlib.Path,
-    branch: str,
-    changed: list[str],
-    old_gates: dict,
-    cur_gates: dict,
-    errors: list[str],
+    root: pathlib.Path, branch: str, changed: list[str], old_gates: dict, cur_gates: dict, errors: list[str]
 ) -> None:
     is_auditor = branch.lower().startswith("role-02/")
     for gname in sorted(set(old_gates.keys()) | set(cur_gates.keys())):
         if old_gates.get(gname) == cur_gates.get(gname):
             continue
         if not is_auditor:
-            errors.append(
-                f"[#30] Modifikasi STATE.json.gates.{gname} hanya sah pada branch role-02/ (branch aktif: '{branch}')"
-            )
+            errors.append(f"[#30] Modifikasi STATE.json.gates.{gname} hanya sah pada branch role-02/ (branch aktif: '{branch}')")
             continue
         gval = cur_gates.get(gname)
         if not isinstance(gval, dict):
@@ -133,27 +149,18 @@ def validate_gates_change(
             continue
         aud_id = str(gval.get("aud", "")).strip()
         if aud_id and aud_id != "—":
-            candidates = [f".ai/audits/{aud_id}.md"] if f".ai/audits/{aud_id}.md" in changed else []
+            cands = [f".ai/audits/{aud_id}.md"] if f".ai/audits/{aud_id}.md" in changed else []
         else:
-            candidates = [p for p in changed if p.startswith(f".ai/audits/AUD-{gname}-") and p.endswith(".md")]
-        if not candidates or not (root / candidates[0]).exists():
-            errors.append(
-                f"[#30] Perubahan STATE.json.gates.{gname} wajib disertai berkas laporan .ai/audits/AUD-{gname}-*.md baru yang cocok"
-            )
+            cands = [p for p in changed if p.startswith(f".ai/audits/AUD-{gname}-") and p.endswith(".md")]
+        if not cands or not (root / cands[0]).exists():
+            errors.append(f"[#30] Perubahan STATE.json.gates.{gname} wajib disertai berkas laporan .ai/audits/AUD-{gname}-*.md baru yang cocok")
             continue
-        first = (root / candidates[0]).read_text(encoding="utf-8", errors="replace").splitlines()
+        first = (root / cands[0]).read_text(encoding="utf-8", errors="replace").splitlines()
         m = AUD_HEADER_RE.match(first[0].strip()) if first else None
         if not m:
-            errors.append(f"[#30] Header mesin pada {candidates[0]} tidak sesuai format AUD")
-            continue
-        if (
-            m.group("gate") != gname
-            or m.group("verdict") != gval.get("verdict")
-            or m.group("sha").lower() != str(gval.get("sha", "")).lower()
-        ):
-            errors.append(
-                f"[#30] Isi STATE.json.gates.{gname} tidak cocok dengan header {candidates[0]}"
-            )
+            errors.append(f"[#30] Header mesin pada {cands[0]} tidak sesuai format AUD")
+        elif m.group("gate") != gname or m.group("verdict") != gval.get("verdict") or m.group("sha").lower() != str(gval.get("sha", "")).lower():
+            errors.append(f"[#30] Isi STATE.json.gates.{gname} tidak cocok dengan header {cands[0]}")
 
 
 def check_brain(root: pathlib.Path, errors: list[str]) -> None:
@@ -177,7 +184,10 @@ def check_project(
     task_ids = validate_target_ids(ids_found, pr_title, branch, errors)
 
     rc, changed_raw = run_git(root, "diff", "--name-only", f"{base_ref}...{head_ref}")
-    changed = [c for c in changed_raw.splitlines() if c.strip()] if rc == 0 else []
+    if rc != 0:
+        errors.append(f"[#4] git diff gagal (rc={rc}) untuk rentang {base_ref}...{head_ref} (fail-closed)")
+        return
+    changed = [c for c in changed_raw.splitlines() if c.strip()]
 
     if len(task_ids) == 1 and changed and not branch.lower().startswith("role-02/"):
         scopes = parse_task_scopes(root, task_ids[0])
@@ -186,6 +196,8 @@ def check_project(
         else:
             for fpath in changed:
                 if fpath in LIVE_ALLOWED or fpath.startswith(".ai/audits/"):
+                    continue
+                if fpath.startswith("docs/tasks/TASKS-") and fpath.endswith(".md") and is_task_status_only_update(root, base_ref, fpath, task_ids[0]):
                     continue
                 if not matches_any(fpath, scopes):
                     errors.append(f"[#4] File '{fpath}' berada di luar scope {task_ids[0]}: {scopes}")
@@ -203,20 +215,23 @@ def check_project(
     rc_old, old_raw = run_git(root, "show", f"{base_ref}:.ai/STATE.json")
     if rc_old == 0 and old_raw:
         old_state = json.loads(old_raw)
-        old_gates = old_state.get("gates") or {}
-        cur_gates = cur_state.get("gates") or {}
+        old_gates, cur_gates = old_state.get("gates") or {}, cur_state.get("gates") or {}
         validate_gates_change(root, branch, changed, old_gates, cur_gates, errors)
         old_stage = old_state.get("stage", "INIT")
-        allowed = STAGE_TRANSITIONS.get(old_stage, set())
-        if new_stage not in allowed:
-            errors.append(f"[#30] Transisi stage ilegal: {old_stage} -> {new_stage} (sah: {sorted(allowed)})")
+        has_cr = bool(re.search(r"\bCR-\d+\b", pr_title))
+        has_dec = bool(re.search(r"\bDEC-\d+\b", f"{pr_title} {branch}"))
+        if (old_stage, new_stage) in CR_BACK_TRANSITIONS:
+            if not has_cr:
+                errors.append(f"[#30] Transisi balik {old_stage} -> {new_stage} mewajibkan ID CR-xxx pada judul PR")
+        elif new_stage not in STAGE_TRANSITIONS.get(old_stage, set()):
+            errors.append(f"[#30] Transisi stage ilegal: {old_stage} -> {new_stage} (sah: {sorted(STAGE_TRANSITIONS.get(old_stage, set()))})")
+        if old_stage == "ESKALASI" and new_stage != "ESKALASI" and not has_dec:
+            errors.append(f"[#30] Keluar dari stage ESKALASI ke {new_stage} mewajibkan ID DEC-xxx pada judul PR/branch")
         req_gate = GATE_PREREQ.get((old_stage, new_stage))
         if req_gate:
             verdict = (old_gates.get(req_gate) or {}).get("verdict")
             if verdict != "LOLOS":
-                errors.append(
-                    f"[#30] Transisi {old_stage} -> {new_stage} mewajibkan old_state gates.{req_gate}.verdict = LOLOS (saat ini: {verdict})"
-                )
+                errors.append(f"[#30] Transisi {old_stage} -> {new_stage} mewajibkan old_state gates.{req_gate}.verdict = LOLOS (saat ini: {verdict})")
 
 
 def main() -> int:

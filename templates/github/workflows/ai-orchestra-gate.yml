@@ -51,6 +51,9 @@ jobs:
       mode: project
       # Isi sesuai .ai/STACK_CONTRACT.md, mis. 'npm test' atau 'pytest'
       test_command: ''
+      # Hook CVE dependency audit & SAST (#39), mis. 'npm audit --audit-level=high' / 'semgrep'
+      audit_command: ''
+      sast_command: ''
     secrets: inherit
 
   protect-attempts:
