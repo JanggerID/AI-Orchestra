@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 
 AUD_HEADER_RE = re.compile(
@@ -14,9 +15,16 @@ AUD_HEADER_RE = re.compile(
     r"TARGET:\s*(?P<target>\S+)\s*\|\s*SHA:\s*(?P<sha>[0-9a-fA-F]{40})\s*\|\s*"
     r"auditor_model:\s*(?P<model>.+)$"
 )
+CI_RUN_RE = re.compile(r"ci_run:\s*(?:run:\s*)?(?P<run_id>\d+)\s*@\s*(?P<run_sha>[0-9a-fA-F]{40})")
 APPROVAL_RE = re.compile(
     r"^SETUJU PR #(?P<pr>\d+)\s*\|\s*head:\s*(?P<head>\S+)\s*\|\s*sha:\s*(?P<sha>[0-9a-fA-F]{40})$"
 )
+EXEMPT_AUD_PREFIXES = ("role-00/", "role-02/")
+
+
+def run_git(root: pathlib.Path, *args: str) -> tuple[int, str]:
+    proc = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
+    return proc.returncode, proc.stdout
 
 
 def detect_mode(root: pathlib.Path, requested: str) -> str:
@@ -29,35 +37,110 @@ def detect_mode(root: pathlib.Path, requested: str) -> str:
     return "project"
 
 
-def check_audit_for_sha(root: pathlib.Path, sha: str, errors: list[str]) -> None:
+def count_valid_cek_kilat(lines: list[str]) -> int:
+    passed: set[int] = set()
+    for line in lines:
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        cols = [c.strip() for c in stripped.strip("|").split("|")]
+        if len(cols) < 3:
+            continue
+        m = re.match(r"^([1-5])\.\s+", cols[0])
+        if not m:
+            continue
+        status = cols[1].strip("`*_ ").upper()
+        evidence = cols[2].strip("` ").strip()
+        if status == "LULUS" and evidence and not (evidence.startswith("<") and evidence.endswith(">")):
+            passed.add(int(m.group(1)))
+    return len(passed)
+
+
+def collect_audit_docs(root: pathlib.Path, audit_ref: str) -> dict[str, str]:
+    docs: dict[str, str] = {}
     audits_dir = root / ".ai" / "audits"
-    if not audits_dir.exists():
+    if audits_dir.exists():
+        for fp in sorted(audits_dir.glob("AUD-*.md")):
+            docs[fp.name] = fp.read_text(encoding="utf-8", errors="replace")
+    if audit_ref:
+        rc, listing = run_git(root, "ls-tree", "--name-only", audit_ref, ".ai/audits")
+        if rc == 0:
+            for rel in sorted(line.strip() for line in listing.splitlines() if line.strip()):
+                name = pathlib.Path(rel).name
+                if name.startswith("AUD-") and name.endswith(".md"):
+                    rc_s, txt = run_git(root, "show", f"{audit_ref}:{rel}")
+                    if rc_s == 0:
+                        docs[name] = txt
+    return dict(sorted(docs.items()))
+
+
+def check_audit_for_sha(root: pathlib.Path, sha: str, errors: list[str], audit_ref: str = "") -> None:
+    docs = collect_audit_docs(root, audit_ref)
+    if not docs:
         errors.append("[#35] Direktori .ai/audits/ belum tersedia; laporan AUD LOLOS wajib terbit")
         return
-    matched = False
-    for fp in sorted(audits_dir.glob("AUD-*.md")):
-        lines = fp.read_text(encoding="utf-8", errors="replace").splitlines()
+    matches: list[tuple[str, list[str], re.Match[str]]] = []
+    for name, content in docs.items():
+        lines = content.splitlines()
         if not lines:
             continue
         m = AUD_HEADER_RE.match(lines[0].strip())
-        if not m or m.group("sha").lower() != sha.lower():
-            continue
-        if m.group("verdict") != "LOLOS":
-            errors.append(f"[#35] Laporan {fp.name} untuk SHA {sha[:8]} berstatus {m.group('verdict')}")
-            return
-        lulus_rows = sum(1 for l in lines if re.match(r"^\|\s*[1-5]\.\s+.*\|\s*`?LULUS`?\s*\|", l))
-        if lulus_rows < 5:
-            errors.append(f"[#35/#38] Laporan {fp.name} baru mencatat {lulus_rows}/5 Cek Kilat berstatus LULUS")
-            return
-        matched = True
-        break
-    if not matched:
+        if m and m.group("sha").lower() == sha.lower():
+            matches.append((name, lines, m))
+    if not matches:
         errors.append(f"[#35] Belum ditemukan laporan .ai/audits/AUD-*.md berstatus VERDICT: LOLOS untuk SHA {sha}")
+        return
+    name, lines, m = matches[-1]
+    if m.group("verdict") != "LOLOS":
+        errors.append(f"[#35] Laporan {name} untuk SHA {sha[:8]} berstatus {m.group('verdict')}")
+        return
+    lulus_count = count_valid_cek_kilat(lines)
+    if lulus_count < 5:
+        errors.append(f"[#35/#38] Laporan {name} baru mencatat {lulus_count}/5 Cek Kilat valid berstatus LULUS")
+        return
+    m_run = CI_RUN_RE.search("\n".join(lines[:5]))
+    if not m_run or m_run.group("run_sha").lower() != sha.lower():
+        errors.append(
+            f"[#26/#35] Laporan {name} wajib mencantumkan ci_run: <run_id> @ {sha} yang cocok dengan SHA PR"
+        )
+
+
+def check_ci_runs(check_runs_raw: str, errors: list[str]) -> None:
+    try:
+        payload = json.loads(check_runs_raw) if check_runs_raw.strip() else []
+    except json.JSONDecodeError as exc:
+        errors.append(f"[#33] Payload check-runs tidak valid JSON: {exc}")
+        return
+    runs = payload.get("check_runs", []) if isinstance(payload, dict) else payload
+    if not isinstance(runs, list):
+        errors.append("[#33] Format check-runs tidak valid (wajib list)")
+        return
+    latest: dict[str, dict] = {}
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        rname = str(run.get("name", ""))
+        if "approval" in rname.lower():
+            continue
+        prev = latest.get(rname)
+        if prev is None or int(run.get("id", 0)) >= int(prev.get("id", 0)):
+            latest[rname] = run
+    if not latest:
+        errors.append("[#33] Belum ada check-run ci-* non-approval yang tercatat pada SHA PR")
+        return
+    for rname, run in sorted(latest.items()):
+        status = run.get("status")
+        conclusion = run.get("conclusion")
+        if status != "completed" or conclusion not in {"success", "neutral"}:
+            errors.append(f"[#33] Check-run '{rname}' belum hijau (status={status}, conclusion={conclusion})")
 
 
 def check_approval_comment(
     pr_number: str, branch: str, sha: str, comments_raw: str, allowed_approvers: set[str], errors: list[str]
 ) -> None:
+    if not allowed_approvers:
+        errors.append("[#35] Daftar --allowed-approvers wajib diisi (fail-closed) saat --require-approval aktif")
+        return
     try:
         comments = json.loads(comments_raw) if comments_raw.strip() else []
     except json.JSONDecodeError as exc:
@@ -65,7 +148,7 @@ def check_approval_comment(
         return
     for item in comments:
         author = (item.get("user") or {}).get("login", "")
-        if allowed_approvers and author not in allowed_approvers:
+        if author not in allowed_approvers:
             continue
         body = item.get("body") or ""
         for line in body.splitlines():
@@ -103,6 +186,8 @@ def main() -> int:
     ap.add_argument("--sha", default="")
     ap.add_argument("--pr-number", default="")
     ap.add_argument("--branch", default="")
+    ap.add_argument("--audit-ref", default="")
+    ap.add_argument("--check-runs-json", default="")
     ap.add_argument("--require-approval", action="store_true")
     ap.add_argument("--allowed-approvers", default="")
     ap.add_argument("--comments-json", default="")
@@ -115,7 +200,17 @@ def main() -> int:
     if mode == "brain":
         check_brain(root, errors)
     elif args.sha:
-        check_audit_for_sha(root, args.sha, errors)
+        if args.branch.lower().startswith(EXEMPT_AUD_PREFIXES):
+            print(f"[INFO] PR {args.branch} dikecualikan dari AUD rekursif; wajib persetujuan Founder & CI hijau.")
+        else:
+            check_audit_for_sha(root, args.sha, errors, audit_ref=args.audit_ref)
+
+    if mode == "project" and args.check_runs_json:
+        cr_path = pathlib.Path(args.check_runs_json)
+        if cr_path.exists():
+            check_ci_runs(cr_path.read_text(encoding="utf-8"), errors)
+        else:
+            errors.append(f"[#33] Berkas --check-runs-json tidak ditemukan: {args.check_runs_json}")
 
     if args.require_approval:
         comments_raw = (

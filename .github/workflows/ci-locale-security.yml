@@ -72,3 +72,9 @@ jobs:
         run: |
           echo "Menjalankan uji proyek (#9): $TEST_CMD"
           bash -lc "$TEST_CMD"
+
+      - name: Run AI-Orchestra validator unit tests (brain repo)
+        if: ${{ github.repository == 'JanggerID/AI-Orchestra' }}
+        run: |
+          python3 -m pip install --quiet "PyYAML==6.0.2"
+          python3 -m unittest discover -s ci/tests -p "test_*.py" -v

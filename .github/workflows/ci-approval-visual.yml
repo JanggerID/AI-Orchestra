@@ -3,6 +3,8 @@ name: "ci-approval-visual (#25, #26, #33, #35)"
 on:
   pull_request:
     branches: [main]
+  issue_comment:
+    types: [created]
   workflow_call:
     inputs:
       orchestra_ref:
@@ -28,18 +30,66 @@ on:
         required: false
         type: string
         default: ''
+      skip_visual:
+        description: Lewati job ci-visual saat memanggil ci-approval terpisah
+        required: false
+        type: boolean
+        default: false
+      skip_approval:
+        description: Lewati job ci-approval saat memanggil ci-visual terpisah
+        required: false
+        type: boolean
+        default: false
     secrets:
       ORCHESTRA_TOKEN:
         required: false
 
-permissions:
-  contents: read
-  pull-requests: read
-  issues: read
-
 jobs:
-  approval-and-visual:
+  ci-visual:
+    if: "${{ github.event_name != 'issue_comment' && inputs.skip_visual != true }}"
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout target repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout AI-Orchestra scripts (caller repo)
+        if: ${{ github.repository != 'JanggerID/AI-Orchestra' }}
+        uses: actions/checkout@v4
+        with:
+          repository: JanggerID/AI-Orchestra
+          ref: ${{ inputs.orchestra_ref || 'main' }}
+          token: ${{ secrets.ORCHESTRA_TOKEN || github.token }}
+          path: .ai-orchestra-ci
+
+      - name: Print verifiable CI evidence (#26, #33)
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          echo "EVIDENCE: run: ${GITHUB_RUN_ID} @ ${HEAD_SHA}"
+
+      - name: Run visual regression check (#25)
+        env:
+          VIS_CMD: ${{ inputs.visual_command }}
+        run: |
+          if [ -n "$VIS_CMD" ]; then
+            bash -lc "$VIS_CMD"
+          else
+            echo "[SKIP] visual_command belum ditetapkan di STACK_CONTRACT.md (BELUM ADA DATA)."
+          fi
+
+  ci-approval:
+    if: "${{ inputs.skip_approval != true && (github.event_name != 'issue_comment' || (github.event.issue.pull_request != null && contains(github.event.comment.body, 'SETUJU PR #'))) }}"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      checks: read
+      statuses: write
     steps:
       - name: Checkout target repository
         uses: actions/checkout@v4
@@ -60,38 +110,33 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Print verifiable CI evidence (#26, #33)
-        env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          echo "EVIDENCE: run: ${GITHUB_RUN_ID} @ ${HEAD_SHA}"
-
-      - name: Run visual regression check (#25)
-        env:
-          VIS_CMD: ${{ inputs.visual_command }}
-        run: |
-          if [ -n "$VIS_CMD" ]; then
-            bash -lc "$VIS_CMD"
-          else
-            echo "[SKIP] visual_command belum ditetapkan di STACK_CONTRACT.md (BELUM ADA DATA)."
-          fi
-
-      - name: Run check_approval (#35)
+      - name: Resolve PR metadata and run check_approval (#26, #33, #35)
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUM: ${{ github.event.pull_request.number || github.event.issue.number }}
-          HEAD_BRANCH: ${{ github.head_ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUM_INPUT: ${{ github.event.pull_request.number || github.event.issue.number }}
+          HEAD_BRANCH_INPUT: ${{ github.head_ref }}
+          HEAD_SHA_INPUT: ${{ github.event.pull_request.head.sha || github.sha }}
           CHECK_MODE: ${{ inputs.mode || 'auto' }}
           REQ_APPROVAL: ${{ inputs.require_approval && 'true' || 'false' }}
           ALLOWED_APPROVERS: ${{ inputs.allowed_approvers }}
         run: |
           SCRIPT_DIR="ci/scripts"
-          if [ ! -d "$SCRIPT_DIR" ]; then SCRIPT_DIR=".ai-orchestra-ci/ci/scripts"; fi
+          if [ -d ".ai-orchestra-ci/ci/scripts" ]; then SCRIPT_DIR=".ai-orchestra-ci/ci/scripts"; fi
+          PR_NUM="$PR_NUM_INPUT"
+          HEAD_BRANCH="$HEAD_BRANCH_INPUT"
+          HEAD_SHA="$HEAD_SHA_INPUT"
+          if [ "$EVENT_NAME" = "issue_comment" ] && [ -n "$PR_NUM" ]; then
+            PR_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUM}")
+            HEAD_BRANCH=$(echo "$PR_JSON" | jq -r '.head.ref // ""')
+            HEAD_SHA=$(echo "$PR_JSON" | jq -r '.head.sha // ""')
+            git fetch origin "$HEAD_SHA" || true
+          fi
           COMMENTS_FILE="/tmp/pr_comments.json"
+          CHECK_RUNS_FILE="/tmp/check_runs.json"
           echo "[]" > "$COMMENTS_FILE"
           if [ "$REQ_APPROVAL" = "true" ] && [ -n "$PR_NUM" ]; then
-            gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUM}/comments" > "$COMMENTS_FILE"
+            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUM}/comments" | jq 'add // []' > "$COMMENTS_FILE"
           fi
           ARGS=(
             --root .
@@ -99,8 +144,29 @@ jobs:
             --sha "$HEAD_SHA"
             --pr-number "$PR_NUM"
             --branch "$HEAD_BRANCH"
+            --audit-ref "$HEAD_SHA"
           )
+          if [ "$CHECK_MODE" = "project" ] && [ "$REQ_APPROVAL" = "true" ] && [ -n "$HEAD_SHA" ]; then
+            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs" | jq '[.[].check_runs // [] | .[]]' > "$CHECK_RUNS_FILE"
+            ARGS+=(--check-runs-json "$CHECK_RUNS_FILE")
+          fi
           if [ "$REQ_APPROVAL" = "true" ]; then
             ARGS+=(--require-approval --comments-json "$COMMENTS_FILE" --allowed-approvers "$ALLOWED_APPROVERS")
           fi
+          set +e
           python3 "$SCRIPT_DIR/check_approval.py" "${ARGS[@]}"
+          RC=$?
+          set -e
+          if [ "$EVENT_NAME" = "issue_comment" ] && [ -n "$HEAD_SHA" ]; then
+            STATE="failure"
+            DESC="Persetujuan atau syarat audit belum terpenuhi"
+            if [ "$RC" -eq 0 ]; then
+              STATE="success"
+              DESC="AUD LOLOS, CI hijau, dan komentar SETUJU PR terverifikasi"
+            fi
+            gh api "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+              -f state="$STATE" \
+              -f context="ai-orchestra/ci-approval" \
+              -f description="$DESC" >/dev/null
+          fi
+          exit "$RC"

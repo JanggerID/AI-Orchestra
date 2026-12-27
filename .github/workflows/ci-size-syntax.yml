@@ -41,6 +41,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install pinned PyYAML
+        run: python3 -m pip install --quiet "PyYAML==6.0.2"
+
       - name: Run check_size_syntax (#1, #27)
         run: |
           SCRIPT_DIR="ci/scripts"

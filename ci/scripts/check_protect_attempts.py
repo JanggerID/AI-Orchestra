@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 BOT_ACTORS = {"github-actions[bot]", "github-actions", "dependabot[bot]"}
+LOCKED_STATUS_RE = re.compile(r"\*{0,2}Status:\*{0,2}\s*`?TERKUNCI`?")
 
 
 def run_git(root: pathlib.Path, *args: str) -> tuple[int, str]:
@@ -39,6 +40,38 @@ def check_attempts_schema(fp: pathlib.Path, errors: list[str]) -> dict:
     return data
 
 
+def is_state_locked(path_rel: str, base_docs: dict) -> bool:
+    if path_rel == "docs/PRD.md":
+        return (base_docs.get("PRD") or {}).get("status") == "TERKUNCI"
+    if path_rel in {"docs/TECH_SPEC.md", "docs/openapi.yaml"}:
+        return (base_docs.get("TECH_SPEC") or {}).get("status") == "TERKUNCI"
+    if path_rel.startswith("docs/tasks/TASKS-"):
+        return (base_docs.get("TASKS") or {}).get("status") == "TERKUNCI"
+    if path_rel == ".ai/STACK_CONTRACT.md":
+        return (base_docs.get("STACK_CONTRACT") or {}).get("status") == "TERKUNCI"
+    return False
+
+
+def active_attempt_keys(branch: str, pr_title: str, changed: list[str]) -> list[str]:
+    low_branch = branch.lower()
+    if low_branch.startswith(("role-00/", "role-02/")):
+        return []
+    keys: list[str] = []
+    if low_branch.startswith("role-01/") or "docs/PRD.md" in changed:
+        keys.append("G1:PRD")
+    spec_files = {"docs/TECH_SPEC.md", "docs/openapi.yaml", ".ai/enums.json"}
+    has_spec_change = bool(spec_files.intersection(changed)) or any(
+        p.startswith("docs/tasks/TASKS-") for p in changed
+    )
+    has_task_in_branch = bool(re.search(r"\bT-\d+\b", branch))
+    if (low_branch.startswith("role-03/") and (has_spec_change or "TECH_SPEC" in f"{branch} {pr_title}")) and not has_task_in_branch:
+        keys.append("G1B:TECH_SPEC")
+    m_task = re.search(r"\b(T-\d+)\b", f"{branch} {pr_title}")
+    if m_task:
+        keys.append(f"G2:{m_task.group(1)}")
+    return list(dict.fromkeys(keys))
+
+
 def check_brain(root: pathlib.Path, errors: list[str]) -> None:
     tpl = root / "templates/ai/attempts.json"
     if tpl.exists():
@@ -58,12 +91,21 @@ def check_project(
         if removed:
             errors.append(f"[#31] .ai/LEDGER.md wajib append-only murni; ditemukan {len(removed)} baris lama diubah/dihapus")
 
+    base_docs: dict = {}
+    rc_st, old_st_raw = run_git(root, "show", f"{base_ref}:.ai/STATE.json")
+    if rc_st == 0 and old_st_raw.strip():
+        try:
+            base_docs = (json.loads(old_st_raw).get("docs")) or {}
+        except json.JSONDecodeError:
+            base_docs = {}
+
     has_cr = bool(re.search(r"\bCR-\d+\b", pr_title))
     for path_rel in changed:
-        if not path_rel.startswith("docs/"):
+        if not (path_rel.startswith("docs/") or path_rel == ".ai/STACK_CONTRACT.md"):
             continue
         rc_old, old_txt = run_git(root, "show", f"{base_ref}:{path_rel}")
-        if rc_old == 0 and re.search(r"Status:\s*`?TERKUNCI`?", old_txt) and not has_cr:
+        header_locked = rc_old == 0 and bool(LOCKED_STATUS_RE.search(old_txt))
+        if (header_locked or is_state_locked(path_rel, base_docs)) and not has_cr:
             errors.append(f"[#31] Dokumen TERKUNCI '{path_rel}' diubah tanpa ID CR-xxx pada judul PR")
 
     if ".ai/attempts.json" in changed and actor and actor not in BOT_ACTORS:
@@ -74,19 +116,25 @@ def check_project(
         return
     attempts = check_attempts_schema(att_fp, errors)
 
-    is_revisi = branch.startswith("role-06/") or "ROLE-06" in pr_title.upper() or "AUD-G2" in pr_title.upper()
-    if is_revisi:
-        m = re.search(r"\b(T-\d+|PRD|TECH_SPEC)\b", f"{branch} {pr_title}")
-        if m:
-            key = f"G2:{m.group(1)}"
-            entry = attempts.get(key)
-            if entry:
-                if entry["count"] >= entry["max"]:
-                    errors.append(f"[#14] Putaran {key} sudah mencapai batas keras {entry['count']}/{entry['max']}; wajib eskalasi ESC-xxx")
-                _, code_diff = run_git(root, "diff", f"{base_ref}...{head_ref}", "--", ".", ":!.ai/*")
-                diff_hash = "sha256:" + hashlib.sha256(code_diff.encode("utf-8")).hexdigest()
-                if diff_hash in entry.get("diff_hashes", []):
-                    errors.append(f"[#32] Hash diff ROLE-06 ({diff_hash[:19]}...) identik dengan percobaan sebelumnya pada {key}")
+    keys_to_check = active_attempt_keys(branch, pr_title, changed)
+    if not keys_to_check:
+        return
+    _, code_diff = run_git(root, "diff", f"{base_ref}...{head_ref}", "--", ".", ":!.ai/*")
+    diff_hash = (
+        "sha256:" + hashlib.sha256(code_diff.encode("utf-8")).hexdigest() if code_diff.strip() else ""
+    )
+    for key in keys_to_check:
+        entry = attempts.get(key)
+        if not isinstance(entry, dict):
+            continue
+        if entry["count"] >= entry["max"]:
+            errors.append(
+                f"[#14] Putaran {key} sudah mencapai batas keras {entry['count']}/{entry['max']}; wajib eskalasi ESC-xxx"
+            )
+        if diff_hash and diff_hash in entry.get("diff_hashes", []):
+            errors.append(
+                f"[#32] Hash diff ({diff_hash[:19]}...) identik dengan percobaan sebelumnya pada {key}"
+            )
 
 
 def main() -> int:

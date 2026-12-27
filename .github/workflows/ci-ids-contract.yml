@@ -47,6 +47,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install pinned PyYAML
+        run: python3 -m pip install --quiet "PyYAML==6.0.2"
+
       - name: Run check_ids_contract (#6, #10, #24)
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
