@@ -2,13 +2,14 @@
 
 Repositori otak (*brain repository*) untuk ekosistem pengembangan aplikasi berbasis multi-agen AI dengan spesifikasi deterministik dan **CI sebagai hakim** (*Spec-Driven + Automated Guardrails*).
 
-> **Mulai Cepat (Founder iPhone/iPad):** Baca [PANDUAN_FOUNDER.md](PANDUAN_FOUNDER.md) untuk checklist setup 1x, alur harian, contekan prompt 1–2 baris, dan panduan merge di GitHub Mobile.
+> **Mulai Cepat (Founder iPhone/iPad):** Baca [PANDUAN_FOUNDER.md](PANDUAN_FOUNDER.md) untuk setup & alur harian GitHub Mobile, dan [PANDUAN_AI_WEB.md](PANDUAN_AI_WEB.md) untuk *Project Instructions* jembatan ChatGPT/Claude/AI Studio.
 
 ## Struktur Repositori
 
 | Path | Isi |
 | :--- | :--- |
 | `PANDUAN_FOUNDER.md` | Buku saku operasional Founder dari iPhone/iPad (setup awal, alur harian, contekan prompt, panduan CI & merge) |
+| `PANDUAN_AI_WEB.md` | Teks *Project Instructions* siap salin + panduan ChatGPT/Claude (konektor GitHub) dan AI web biasa |
 | `ARCHITECTURE_MAP.md` | Peta arsitektur end-to-end, alur gerbang (`G1`, `G1B`, `G2`), dan tata kelola dua repositori |
 | `core/UNIVERSAL.md` | Lapisan dasar wajib (`U1–U7`) yang dimuat pertama oleh semua peran |
 | `core/GUARDRAILS-39.md` | Katalog lengkap Protokol Perlindungan 39 Kegagalan AI (22 `[PROMPT]`, 17 `[CI-CHECK]`) |

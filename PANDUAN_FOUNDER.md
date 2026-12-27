@@ -66,6 +66,7 @@ Setiap selesai satu PR, kamu **tidak perlu menyalin ulang riwayat**. Cukup lihat
 ## 3. Kumpulan Contekan Prompt Siap Salin (1–2 Baris)
 
 Tinggal salin-tempel ke chat agen (Antigravity Pro / Codex Connector). Ganti teks di dalam `<...>` saja.
+> Pakai ChatGPT Projects, Claude Projects, atau Google AI Studio? Pasang jembatan *Project Instructions* dari [PANDUAN_AI_WEB.md](PANDUAN_AI_WEB.md).
 
 **Bootstrap Proyek Baru (Sekali di Awal):**
 ```text
