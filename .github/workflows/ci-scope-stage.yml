@@ -1,4 +1,4 @@
-name: ci-scope-stage (#4, #30)
+name: "ci-scope-stage (#4, #30)"
 
 on:
   pull_request:

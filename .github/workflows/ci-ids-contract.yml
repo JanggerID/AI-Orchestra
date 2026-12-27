@@ -1,4 +1,4 @@
-name: ci-ids-contract (#6, #10, #24)
+name: "ci-ids-contract (#6, #10, #24)"
 
 on:
   pull_request:

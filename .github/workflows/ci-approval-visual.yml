@@ -1,4 +1,4 @@
-name: ci-approval-visual (#25, #26, #33, #35)
+name: "ci-approval-visual (#25, #26, #33, #35)"
 
 on:
   pull_request:

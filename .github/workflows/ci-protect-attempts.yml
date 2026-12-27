@@ -1,4 +1,4 @@
-name: ci-protect-attempts (#14, #31, #32)
+name: "ci-protect-attempts (#14, #31, #32)"
 
 on:
   pull_request:
