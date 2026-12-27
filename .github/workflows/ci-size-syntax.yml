@@ -1,0 +1,48 @@
+name: "ci-size-syntax (#1, #27)"
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+    inputs:
+      orchestra_ref:
+        description: Branch atau tag repositori JanggerID/AI-Orchestra
+        required: false
+        type: string
+        default: main
+    secrets:
+      ORCHESTRA_TOKEN:
+        description: Token baca untuk JanggerID/AI-Orchestra jika repositori privat
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  size-and-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout AI-Orchestra scripts (caller repo)
+        if: ${{ github.repository != 'JanggerID/AI-Orchestra' }}
+        uses: actions/checkout@v4
+        with:
+          repository: JanggerID/AI-Orchestra
+          ref: ${{ inputs.orchestra_ref || 'main' }}
+          token: ${{ secrets.ORCHESTRA_TOKEN || github.token }}
+          path: .ai-orchestra-ci
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run check_size_syntax (#1, #27)
+        run: |
+          SCRIPT_DIR="ci/scripts"
+          if [ ! -d "$SCRIPT_DIR" ]; then SCRIPT_DIR=".ai-orchestra-ci/ci/scripts"; fi
+          python3 "$SCRIPT_DIR/check_size_syntax.py" --root .

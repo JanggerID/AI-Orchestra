@@ -1,0 +1,106 @@
+name: "ci-approval-visual (#25, #26, #33, #35)"
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+    inputs:
+      orchestra_ref:
+        required: false
+        type: string
+        default: main
+      mode:
+        required: false
+        type: string
+        default: auto
+      require_approval:
+        description: Wajibkan komentar persetujuan SHA Founder (#35)
+        required: false
+        type: boolean
+        default: false
+      allowed_approvers:
+        description: Daftar login GitHub pemilik sah dipisah koma
+        required: false
+        type: string
+        default: ''
+      visual_command:
+        description: Perintah diff visual dari .ai/STACK_CONTRACT.md (#25)
+        required: false
+        type: string
+        default: ''
+    secrets:
+      ORCHESTRA_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+jobs:
+  approval-and-visual:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout AI-Orchestra scripts (caller repo)
+        if: ${{ github.repository != 'JanggerID/AI-Orchestra' }}
+        uses: actions/checkout@v4
+        with:
+          repository: JanggerID/AI-Orchestra
+          ref: ${{ inputs.orchestra_ref || 'main' }}
+          token: ${{ secrets.ORCHESTRA_TOKEN || github.token }}
+          path: .ai-orchestra-ci
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Print verifiable CI evidence (#26, #33)
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          echo "EVIDENCE: run: ${GITHUB_RUN_ID} @ ${HEAD_SHA}"
+
+      - name: Run visual regression check (#25)
+        env:
+          VIS_CMD: ${{ inputs.visual_command }}
+        run: |
+          if [ -n "$VIS_CMD" ]; then
+            bash -lc "$VIS_CMD"
+          else
+            echo "[SKIP] visual_command belum ditetapkan di STACK_CONTRACT.md (BELUM ADA DATA)."
+          fi
+
+      - name: Run check_approval (#35)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUM: ${{ github.event.pull_request.number || github.event.issue.number }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CHECK_MODE: ${{ inputs.mode || 'auto' }}
+          REQ_APPROVAL: ${{ inputs.require_approval && 'true' || 'false' }}
+          ALLOWED_APPROVERS: ${{ inputs.allowed_approvers }}
+        run: |
+          SCRIPT_DIR="ci/scripts"
+          if [ ! -d "$SCRIPT_DIR" ]; then SCRIPT_DIR=".ai-orchestra-ci/ci/scripts"; fi
+          COMMENTS_FILE="/tmp/pr_comments.json"
+          echo "[]" > "$COMMENTS_FILE"
+          if [ "$REQ_APPROVAL" = "true" ] && [ -n "$PR_NUM" ]; then
+            gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUM}/comments" > "$COMMENTS_FILE"
+          fi
+          ARGS=(
+            --root .
+            --mode "$CHECK_MODE"
+            --sha "$HEAD_SHA"
+            --pr-number "$PR_NUM"
+            --branch "$HEAD_BRANCH"
+          )
+          if [ "$REQ_APPROVAL" = "true" ]; then
+            ARGS+=(--require-approval --comments-json "$COMMENTS_FILE" --allowed-approvers "$ALLOWED_APPROVERS")
+          fi
+          python3 "$SCRIPT_DIR/check_approval.py" "${ARGS[@]}"
